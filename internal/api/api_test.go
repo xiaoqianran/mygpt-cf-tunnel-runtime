@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -15,9 +16,13 @@ import (
 
 func newTestServer() *httptest.Server {
 	cfg := runtimepkg.DefaultConfig()
-	cfg.ForegroundWait = 20 * time.Millisecond
-	cfg.ObserveWait = 200 * time.Millisecond
+	cfg.ForegroundWait = 500 * time.Millisecond
+	cfg.ObserveWait = 2 * time.Second
 	cfg.ExecutionLimit = time.Second
+	return newTestServerWithConfig(cfg)
+}
+
+func newTestServerWithConfig(cfg runtimepkg.Config) *httptest.Server {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return httptest.NewServer(New(runtimepkg.New(cfg), "test-token", logger).Handler())
 }
@@ -62,7 +67,10 @@ func TestExecuteAPI(t *testing.T) {
 }
 
 func TestExecuteThenObserveLongCommand(t *testing.T) {
-	ts := newTestServer()
+	cfg := runtimepkg.DefaultConfig()
+	cfg.ForegroundWait = 20 * time.Millisecond
+	cfg.ObserveWait = 2 * time.Second
+	ts := newTestServerWithConfig(cfg)
 	defer ts.Close()
 
 	call := func(path, body string) taskResponse {
@@ -88,9 +96,19 @@ func TestExecuteThenObserveLongCommand(t *testing.T) {
 		return got
 	}
 
-	got := call("/v1/execute", `{"command":"sleep 0.08; printf done"}`)
+	marker := t.TempDir() + "/release"
+	command := `while [ ! -e "` + marker + `" ]; do sleep 0.01; done; printf done`
+	payload, err := json.Marshal(executeRequest{Command: command})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := call("/v1/execute", string(payload))
 	if got.State != "running" || got.TaskID == "" {
 		t.Fatalf("execute response = %+v", got)
+	}
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	got = call("/v1/observe", `{"task_id":"`+got.TaskID+`"}`)
 	if got.State != "completed" || got.Output != "done" || got.TaskID != "" {

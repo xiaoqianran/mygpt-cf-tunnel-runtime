@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -8,9 +9,9 @@ import (
 
 func testConfig() Config {
 	cfg := DefaultConfig()
-	cfg.ForegroundWait = 40 * time.Millisecond
-	cfg.ObserveWait = 250 * time.Millisecond
-	cfg.ExecutionLimit = 2 * time.Second
+	cfg.ForegroundWait = 500 * time.Millisecond
+	cfg.ObserveWait = 2 * time.Second
+	cfg.ExecutionLimit = 5 * time.Second
 	cfg.TerminateGrace = 20 * time.Millisecond
 	cfg.CompletedTTL = time.Minute
 	cfg.MaxTasks = 8
@@ -37,9 +38,13 @@ func TestExecuteCompletesFastCommand(t *testing.T) {
 }
 
 func TestExecuteTransitionsToRunningWithoutAgentPrediction(t *testing.T) {
-	rt := New(testConfig())
+	cfg := testConfig()
+	cfg.ForegroundWait = 20 * time.Millisecond
+	rt := New(cfg)
+	marker := t.TempDir() + "/release"
+	command := `printf 'started'; while [ ! -e "` + marker + `" ]; do sleep 0.01; done; printf ' done'`
 
-	got, err := rt.Execute(`printf 'started'; sleep 0.12; printf ' done'`)
+	got, err := rt.Execute(command)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,13 +54,13 @@ func TestExecuteTransitionsToRunningWithoutAgentPrediction(t *testing.T) {
 	if got.TaskID == "" {
 		t.Fatal("missing task id")
 	}
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
-	for got.State == StateRunning {
-		var ok bool
-		got, ok = rt.Observe(got.TaskID)
-		if !ok {
-			t.Fatal("task disappeared")
-		}
+	got, ok := rt.Observe(got.TaskID)
+	if !ok {
+		t.Fatal("task disappeared")
 	}
 	if got.State != StateCompleted {
 		t.Fatalf("final state = %q, want %q", got.State, StateCompleted)
