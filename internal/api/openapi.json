@@ -1,0 +1,111 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "mygpt-cf-tunnel-runtime",
+    "version": "0.1.0",
+    "description": "A minimal execution runtime for GPT agents. The runtime owns process lifecycle; the agent only executes commands and observes running tasks."
+  },
+  "servers": [
+    { "url": "__SERVER_URL__" }
+  ],
+  "paths": {
+    "/v1/execute": {
+      "post": {
+        "operationId": "execute",
+        "summary": "Execute a shell command",
+        "description": "Execute a command on the VPS. Fast commands return their final result. Commands still running after the runtime's foreground window return state=running with a task_id; use observe only in that case.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["command"],
+                "properties": {
+                  "command": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Non-interactive bash command to execute. Combine dependent shell steps in one command when appropriate."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Execution state and output",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Task" }
+              }
+            }
+          }
+        },
+        "security": [{ "bearerAuth": [] }]
+      }
+    },
+    "/v1/observe": {
+      "post": {
+        "operationId": "observe",
+        "summary": "Observe a running task",
+        "description": "Observe a task returned by execute. The runtime handles waiting and process state internally; call again only while state=running.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["task_id"],
+                "properties": {
+                  "task_id": {
+                    "type": "string",
+                    "description": "Task identifier returned by execute."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Current task state and output",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Task" }
+              }
+            }
+          }
+        },
+        "security": [{ "bearerAuth": [] }]
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "Task": {
+        "type": "object",
+        "required": ["state"],
+        "properties": {
+          "task_id": { "type": "string", "description": "Present only while state=running." },
+          "state": {
+            "type": "string",
+            "enum": ["running", "completed", "failed"]
+          },
+          "output": { "type": "string" },
+          "output_truncated": { "type": "boolean" },
+          "exit_code": { "type": "integer" },
+          "error": { "type": "string" }
+        }
+      }
+    }
+  }
+}
