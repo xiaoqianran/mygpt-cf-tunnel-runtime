@@ -48,6 +48,31 @@ func DefaultConfig() Config {
 	}
 }
 
+func (c Config) Validate() error {
+	checks := []struct {
+		name  string
+		value time.Duration
+	}{
+		{"foreground wait", c.ForegroundWait},
+		{"observe wait", c.ObserveWait},
+		{"execution limit", c.ExecutionLimit},
+		{"terminate grace", c.TerminateGrace},
+		{"completed TTL", c.CompletedTTL},
+	}
+	for _, check := range checks {
+		if check.value <= 0 {
+			return fmt.Errorf("%s must be positive", check.name)
+		}
+	}
+	if c.MaxTasks <= 0 {
+		return fmt.Errorf("max tasks must be positive")
+	}
+	if c.MaxOutputBytes <= 0 {
+		return fmt.Errorf("max output bytes must be positive")
+	}
+	return nil
+}
+
 type Snapshot struct {
 	TaskID          string
 	State           State
@@ -65,8 +90,11 @@ type Runtime struct {
 	closed bool
 }
 
-func New(cfg Config) *Runtime {
-	return &Runtime{cfg: cfg, tasks: make(map[string]*task)}
+func New(cfg Config) (*Runtime, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &Runtime{cfg: cfg, tasks: make(map[string]*task)}, nil
 }
 
 func (r *Runtime) Execute(command string) (Snapshot, error) {
@@ -112,6 +140,17 @@ func (r *Runtime) Observe(id string) (Snapshot, bool) {
 	return t.waitForFinish(r.cfg.ObserveWait), true
 }
 
+func (r *Runtime) Cancel(id string) bool {
+	r.mu.RLock()
+	t, ok := r.tasks[id]
+	r.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	t.stop("cancelled", r.cfg.TerminateGrace)
+	return true
+}
+
 func (r *Runtime) Close() {
 	r.mu.Lock()
 	if r.closed {
@@ -125,20 +164,15 @@ func (r *Runtime) Close() {
 	}
 	r.mu.Unlock()
 
+	var wg sync.WaitGroup
+	wg.Add(len(tasks))
 	for _, t := range tasks {
-		t.signal(syscall.SIGTERM)
+		go func() {
+			defer wg.Done()
+			t.stop("runtime closed", r.cfg.TerminateGrace)
+		}()
 	}
-	deadline := time.Now().Add(r.cfg.TerminateGrace)
-	for _, t := range tasks {
-		t.waitUntil(deadline)
-	}
-	for _, t := range tasks {
-		t.signal(syscall.SIGKILL)
-	}
-	deadline = time.Now().Add(r.cfg.TerminateGrace)
-	for _, t := range tasks {
-		t.waitUntil(deadline)
-	}
+	wg.Wait()
 }
 
 func (r *Runtime) pruneLocked(now time.Time) {
@@ -191,6 +225,7 @@ func (t *task) start(command string, cfg Config) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout = t.output
 	cmd.Stderr = t.output
+	cmd.WaitDelay = cfg.TerminateGrace
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start command: %w", err)
@@ -248,7 +283,9 @@ func terminateProcessGroup(pid int, grace time.Duration, done <-chan error) erro
 
 func (t *task) appendError(message string) {
 	t.mu.Lock()
-	t.errText = message
+	if t.errText == "" {
+		t.errText = message
+	}
 	t.mu.Unlock()
 }
 
@@ -285,34 +322,27 @@ func (t *task) snapshotLocked() Snapshot {
 	}
 }
 
-func (t *task) signal(sig syscall.Signal) {
+func (t *task) stop(reason string, grace time.Duration) {
 	t.mu.Lock()
 	if t.state != StateRunning || t.pid == 0 {
 		t.mu.Unlock()
 		return
 	}
-	pid := t.pid
-	t.mu.Unlock()
-	_ = syscall.Kill(-pid, sig)
-}
-
-func (t *task) waitUntil(deadline time.Time) {
-	t.mu.Lock()
-	if t.state != StateRunning {
-		t.mu.Unlock()
-		return
+	if t.errText == "" {
+		t.errText = reason
 	}
+	pid := t.pid
 	finished := t.finished
 	t.mu.Unlock()
 
-	wait := time.Until(deadline)
-	if wait <= 0 {
-		return
-	}
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	select {
 	case <-finished:
-	case <-time.After(wait):
+		return
+	case <-time.After(grace):
 	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	<-finished
 }
 
 func (t *task) finishedTime() (time.Time, bool) {

@@ -24,7 +24,11 @@ func newTestServer() *httptest.Server {
 
 func newTestServerWithConfig(cfg runtimepkg.Config) *httptest.Server {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return httptest.NewServer(New(runtimepkg.New(cfg), "test-token", logger).Handler())
+	rt, err := runtimepkg.New(cfg)
+	if err != nil {
+		panic(err)
+	}
+	return httptest.NewServer(New(rt, "test-token", logger).Handler())
 }
 
 func TestExecuteRequiresAuthentication(t *testing.T) {
@@ -137,5 +141,77 @@ func TestOpenAPIUsesForwardedOrigin(t *testing.T) {
 	}
 	if !bytes.Contains(body, []byte(`"url": "https://runtime.example.com"`)) {
 		t.Fatalf("unexpected OpenAPI server: %s", body)
+	}
+}
+
+func TestHostCanCancelTaskWithoutExpandingAgentOpenAPI(t *testing.T) {
+	cfg := runtimepkg.DefaultConfig()
+	cfg.ForegroundWait = 20 * time.Millisecond
+	cfg.TerminateGrace = 20 * time.Millisecond
+	ts := newTestServerWithConfig(cfg)
+	defer ts.Close()
+
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/v1/execute", bytes.NewBufferString(`{"command":"sleep 10"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer test-token")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var running taskResponse
+	if err := json.NewDecoder(resp.Body).Decode(&running); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if running.State != "running" || running.TaskID == "" {
+		t.Fatalf("execute response = %+v", running)
+	}
+
+	req, err = http.NewRequest(http.MethodDelete, ts.URL+"/v1/tasks/"+running.TaskID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer test-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("cancel status = %d, want %d", resp.StatusCode, http.StatusNoContent)
+	}
+}
+
+func TestAgentOpenAPIHasOnlyExecuteAndObserve(t *testing.T) {
+	var spec struct {
+		Paths map[string]map[string]struct {
+			OperationID string `json:"operationId"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(openAPISpec, &spec); err != nil {
+		t.Fatal(err)
+	}
+
+	var operations []string
+	for _, methods := range spec.Paths {
+		for _, operation := range methods {
+			if operation.OperationID != "" {
+				operations = append(operations, operation.OperationID)
+			}
+		}
+	}
+	if len(operations) != 2 {
+		t.Fatalf("operation count = %d (%v), want 2", len(operations), operations)
+	}
+	seen := map[string]bool{}
+	for _, operation := range operations {
+		seen[operation] = true
+	}
+	if !seen["execute"] || !seen["observe"] {
+		t.Fatalf("unexpected agent operations: %v", operations)
 	}
 }

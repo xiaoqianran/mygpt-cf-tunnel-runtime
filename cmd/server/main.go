@@ -15,17 +15,20 @@ import (
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
-	addr := env("MYGPT_ADDR", "127.0.0.1:8787")
-	token := os.Getenv("MYGPT_TOKEN")
-	if token == "" {
-		logger.Error("MYGPT_TOKEN is required")
+	cfg, err := loadConfig()
+	if err != nil {
+		logger.Error("invalid configuration", "error", err)
 		os.Exit(1)
 	}
 
-	rt := runtimepkg.New(runtimepkg.DefaultConfig())
+	rt, err := runtimepkg.New(cfg.runtime)
+	if err != nil {
+		logger.Error("invalid runtime configuration", "error", err)
+		os.Exit(1)
+	}
 	server := &http.Server{
-		Addr:              addr,
-		Handler:           api.New(rt, token, logger).Handler(),
+		Addr:              cfg.addr,
+		Handler:           api.New(rt, cfg.token, logger).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -43,16 +46,9 @@ func main() {
 		}
 	}()
 
-	logger.Info("runtime listening", "addr", addr)
+	logger.Info("runtime listening", "addr", cfg.addr)
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		logger.Error("server stopped", "error", err)
 		os.Exit(1)
 	}
-}
-
-func env(key, fallback string) string {
-	if value := os.Getenv(key); value != "" {
-		return value
-	}
-	return fallback
 }

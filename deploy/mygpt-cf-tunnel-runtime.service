@@ -1,0 +1,16 @@
+[Unit]
+Description=mygpt-cf-tunnel-runtime
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/mygpt-cf-tunnel-runtime.env
+ExecStart=/usr/local/bin/mygpt-cf-tunnel-runtime
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=10s
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

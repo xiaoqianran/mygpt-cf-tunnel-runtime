@@ -51,6 +51,7 @@ Task Runtime
     ├── bounded output
     ├── execution limit
     ├── state tracking
+    ├── cancellation
     └── cleanup
     │
     ▼
@@ -78,15 +79,28 @@ Linux process
 - 最大任务数：128
 - 每个任务最多保留最近 64 KiB 输出
 
-这些是 Runtime policy，不是模型参数。
+这些是 Runtime policy，不是模型参数。可通过环境变量调整，但这些参数不会出现在 GPT Action schema 中。
+
+| 环境变量 | 默认值 |
+| --- | --- |
+| `MYGPT_ADDR` | `127.0.0.1:8787` |
+| `MYGPT_FOREGROUND_WAIT` | `8s` |
+| `MYGPT_OBSERVE_WAIT` | `10s` |
+| `MYGPT_EXECUTION_LIMIT` | `30m` |
+| `MYGPT_TERMINATE_GRACE` | `2s` |
+| `MYGPT_COMPLETED_TTL` | `15m` |
+| `MYGPT_MAX_TASKS` | `128` |
+| `MYGPT_MAX_OUTPUT_BYTES` | `65536` |
+
+`MYGPT_TOKEN` 没有默认值且必须提供。所有数值 policy 都在 Runtime 启动时校验；非法配置直接拒绝启动。
 
 ## 运行
 
 要求 Go 1.24+。
 
 ```bash
-go build -o bin/mygpt-runtime ./cmd/server
-MYGPT_TOKEN='replace-with-a-long-random-secret' ./bin/mygpt-runtime
+go build -trimpath -o bin/mygpt-cf-tunnel-runtime ./cmd/server
+MYGPT_TOKEN='replace-with-a-long-random-secret' ./bin/mygpt-cf-tunnel-runtime
 ```
 
 默认监听：
@@ -111,6 +125,51 @@ OpenAPI：
 http://127.0.0.1:8787/openapi.json
 ```
 
+
+## Host 控制面
+
+Runtime 提供一个给人或运维系统使用的取消入口：
+
+```http
+DELETE /v1/tasks/{task_id}
+Authorization: Bearer <MYGPT_TOKEN>
+```
+
+它**不会出现在 `/openapi.json`**，因此不会成为 GPT 的第三个 Action。这里刻意区分两层 API：
+
+- Agent surface：`execute`、`observe`
+- Host control surface：取消任务、服务启停等确定性控制
+
+取消最终由 Runtime 对整个进程组执行，Agent 不参与 signal、grace period 或进程回收。
+
+## systemd 部署
+
+仓库提供一个最小 systemd unit 和环境文件模板，不额外引入安装器或部署框架：
+
+```bash
+go build -trimpath -o ./bin/mygpt-cf-tunnel-runtime ./cmd/server
+sudo install -m 755 ./bin/mygpt-cf-tunnel-runtime /usr/local/bin/mygpt-cf-tunnel-runtime
+sudo install -m 600 deploy/mygpt-cf-tunnel-runtime.env.example /etc/mygpt-cf-tunnel-runtime.env
+sudo install -m 644 deploy/mygpt-cf-tunnel-runtime.service /etc/systemd/system/mygpt-cf-tunnel-runtime.service
+sudoedit /etc/mygpt-cf-tunnel-runtime.env
+sudo systemctl daemon-reload
+sudo systemctl enable --now mygpt-cf-tunnel-runtime
+```
+
+默认 system service 没有设置 `User=`，因此由 systemd 的默认身份（root）运行；如果不需要 root shell，应在 unit override 中显式设置受限用户。
+
+停止服务时，Runtime 会先终止自己持有的任务进程组；systemd 的 `KillMode=mixed` 作为最后的进程清理保障。长期服务本身仍应交给 systemd / Docker 等 supervisor 管理，而不是作为 Runtime Task 长期驻留。
+
+### Cloudflare Tunnel
+
+Runtime 默认只绑定 loopback。Cloudflare Tunnel 只需要把公网 hostname 转发到：
+
+```text
+http://127.0.0.1:8787
+```
+
+Bearer Token 仍然是 Runtime 自身的认证边界；Tunnel 不替代 API 认证。
+
 ## 安全边界
 
 这个服务能够执行任意 shell 命令，因此默认设计假设它运行在你完全控制的 VPS 上，并通过 Bearer Token + Cloudflare Tunnel / 私有网络保护。
@@ -126,6 +185,7 @@ http://127.0.0.1:8787/openapi.json
 5. **Concrete first。只有出现第二个真实实现时才抽象接口。**
 6. **长期服务不归 Task Runtime 管。**
 7. **默认有界：任务数、输出、执行时间和保留时间都有上限。**
+8. **取消属于 Runtime lifecycle，不因此增加 Agent tool。**
 
 ## 当前阶段
 

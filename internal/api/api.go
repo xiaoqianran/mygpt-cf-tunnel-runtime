@@ -33,6 +33,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /openapi.json", s.openapi)
 	mux.Handle("POST /v1/execute", s.authenticate(http.HandlerFunc(s.execute)))
 	mux.Handle("POST /v1/observe", s.authenticate(http.HandlerFunc(s.observe)))
+	mux.Handle("DELETE /v1/tasks/{task_id}", s.authenticate(http.HandlerFunc(s.cancelTask)))
 	return mux
 }
 
@@ -116,6 +117,14 @@ func (s *Server) observe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, responseFromSnapshot(snapshot))
+}
+
+func (s *Server) cancelTask(w http.ResponseWriter, r *http.Request) {
+	if !s.runtime.Cancel(r.PathValue("task_id")) {
+		writeError(w, http.StatusNotFound, "task not found")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) authenticate(next http.Handler) http.Handler {

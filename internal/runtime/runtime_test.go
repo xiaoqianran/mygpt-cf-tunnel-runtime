@@ -7,6 +7,15 @@ import (
 	"time"
 )
 
+func newTestRuntime(t *testing.T, cfg Config) *Runtime {
+	t.Helper()
+	rt, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rt
+}
+
 func testConfig() Config {
 	cfg := DefaultConfig()
 	cfg.ForegroundWait = 500 * time.Millisecond
@@ -20,7 +29,7 @@ func testConfig() Config {
 }
 
 func TestExecuteCompletesFastCommand(t *testing.T) {
-	rt := New(testConfig())
+	rt := newTestRuntime(t, testConfig())
 
 	got, err := rt.Execute(`printf 'hello'`)
 	if err != nil {
@@ -40,7 +49,7 @@ func TestExecuteCompletesFastCommand(t *testing.T) {
 func TestExecuteTransitionsToRunningWithoutAgentPrediction(t *testing.T) {
 	cfg := testConfig()
 	cfg.ForegroundWait = 20 * time.Millisecond
-	rt := New(cfg)
+	rt := newTestRuntime(t, cfg)
 	marker := t.TempDir() + "/release"
 	command := `printf 'started'; while [ ! -e "` + marker + `" ]; do sleep 0.01; done; printf ' done'`
 
@@ -74,7 +83,7 @@ func TestExecutionLimitFailsTask(t *testing.T) {
 	cfg := testConfig()
 	cfg.ForegroundWait = 5 * time.Millisecond
 	cfg.ExecutionLimit = 40 * time.Millisecond
-	rt := New(cfg)
+	rt := newTestRuntime(t, cfg)
 
 	got, err := rt.Execute(`sleep 10`)
 	if err != nil {
@@ -107,7 +116,7 @@ func TestBoundedOutputKeepsTail(t *testing.T) {
 func TestCapacityEvictsCompletedTaskBeforeRejectingWork(t *testing.T) {
 	cfg := testConfig()
 	cfg.MaxTasks = 1
-	rt := New(cfg)
+	rt := newTestRuntime(t, cfg)
 
 	first, err := rt.Execute(`true`)
 	if err != nil || first.State != StateCompleted {
@@ -125,7 +134,7 @@ func TestCapacityEvictsCompletedTaskBeforeRejectingWork(t *testing.T) {
 func TestCloseTerminatesRunningTaskAndRejectsNewWork(t *testing.T) {
 	cfg := testConfig()
 	cfg.ForegroundWait = 5 * time.Millisecond
-	rt := New(cfg)
+	rt := newTestRuntime(t, cfg)
 
 	got, err := rt.Execute(`sleep 10`)
 	if err != nil {
@@ -142,5 +151,49 @@ func TestCloseTerminatesRunningTaskAndRejectsNewWork(t *testing.T) {
 	}
 	if _, err := rt.Execute(`true`); err != ErrClosed {
 		t.Fatalf("execute after close error = %v, want %v", err, ErrClosed)
+	}
+}
+
+func TestNewRejectsInvalidConfig(t *testing.T) {
+	cfg := testConfig()
+	cfg.MaxOutputBytes = 0
+	if _, err := New(cfg); err == nil {
+		t.Fatal("New accepted zero max output bytes")
+	}
+}
+
+func TestCancelStopsRunningTask(t *testing.T) {
+	cfg := testConfig()
+	cfg.ForegroundWait = 5 * time.Millisecond
+	cfg.TerminateGrace = 20 * time.Millisecond
+	rt := newTestRuntime(t, cfg)
+
+	got, err := rt.Execute(`sleep 10`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != StateRunning {
+		t.Fatalf("state = %q, want running", got.State)
+	}
+	if !rt.Cancel(got.TaskID) {
+		t.Fatal("Cancel did not find task")
+	}
+
+	final, ok := rt.Observe(got.TaskID)
+	if !ok {
+		t.Fatal("cancelled task disappeared")
+	}
+	if final.State != StateFailed {
+		t.Fatalf("state = %q, want failed", final.State)
+	}
+	if final.Error != "cancelled" {
+		t.Fatalf("error = %q, want cancelled", final.Error)
+	}
+}
+
+func TestCancelUnknownTask(t *testing.T) {
+	rt := newTestRuntime(t, testConfig())
+	if rt.Cancel("missing") {
+		t.Fatal("Cancel reported unknown task as found")
 	}
 }
